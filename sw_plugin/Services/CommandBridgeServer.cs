@@ -2304,6 +2304,11 @@ namespace SolidWorksAddinStudy
                 return EnsurePartBomMissingThumbnailsBridge(request);
             }
 
+            if (string.Equals(rawAction, "ensure_document_thumbnails", StringComparison.OrdinalIgnoreCase))
+            {
+                return EnsureDocumentThumbnailsBridge(request);
+            }
+
             if (string.Equals(rawAction, "set_part_category_override", StringComparison.OrdinalIgnoreCase))
             {
                 return SetPartCategoryOverrideBridge(request);
@@ -8197,6 +8202,89 @@ namespace SolidWorksAddinStudy
             });
         }
 
+        /// <summary>
+        /// <c>ensure_document_thumbnails</c>：按路径打开缺少缩略图的零件/装配体并 SaveBMP。
+        /// 不依赖当前装配体；已有图的只扫描跳过。
+        /// </summary>
+        private BridgeResponse EnsureDocumentThumbnailsBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() =>
+            {
+                try
+                {
+                    CommandCancelManager.Reset();
+                    SldWorks? app = GetSwApp();
+                    if (app == null)
+                    {
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+                    }
+
+                    var rawPaths = new List<string>();
+                    if (request?.DocumentPaths != null)
+                    {
+                        rawPaths.AddRange(request.DocumentPaths);
+                    }
+
+                    string single = (request?.DocumentPath ?? request?.PartPath ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(single))
+                    {
+                        rawPaths.Add(single);
+                    }
+
+                    var candidates = new List<(string PartPath, string PartName, string Category)>();
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string raw in rawPaths)
+                    {
+                        string path = (raw ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(path))
+                        {
+                            continue;
+                        }
+
+                        if (!path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                            && !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        if (!seen.Add(path))
+                        {
+                            continue;
+                        }
+
+                        candidates.Add((path, Path.GetFileNameWithoutExtension(path), ""));
+                    }
+
+                    if (candidates.Count == 0)
+                    {
+                        return BridgeResponse.Fail("documentPaths 里没有 .sldprt / .sldasm");
+                    }
+
+                    PartDrawingDimensionRecorder.MissingThumbnailsEnsureResult thumbResult =
+                        PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                            app,
+                            candidates,
+                            "",
+                            null,
+                            CommandCancelManager.ThrowIfCancellationRequested);
+
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = $"缩略图：{thumbResult.Summary}",
+                    };
+                }
+                catch (OperationCanceledException)
+                {
+                    return BridgeResponse.Fail("任务已中止");
+                }
+                catch (Exception ex)
+                {
+                    return BridgeResponse.Fail($"生成缩略图失败：{ex.Message}");
+                }
+            });
+        }
+
         private static BridgePartBomUnitRow ToBridgePartBomUnitRow(asm2bom.PaintUnitBomUnitRowInfo r)
         {
             return new BridgePartBomUnitRow
@@ -10785,6 +10873,8 @@ namespace SolidWorksAddinStudy
                     return CalculatePartQuantityBridge(request);
                 case "ensure_part_bom_missing_thumbnails":
                     return EnsurePartBomMissingThumbnailsBridge(request);
+                case "ensure_document_thumbnails":
+                    return EnsureDocumentThumbnailsBridge(request);
                 case "set_part_category_override":
                     return SetPartCategoryOverrideBridge(request);
                 case "list_part_category_overrides":
@@ -11591,6 +11681,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "open_document",
                     Description = "打开磁盘上的 .sldprt / .sldasm / .slddrw 并激活（参数 documentPath 或 partPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "ensure_document_thumbnails",
+                    Description = "按 documentPaths 打开缺少缩略图的 .sldprt/.sldasm，等轴测 SaveBMP 写入缩略图库；已有图的跳过"
                 },
                 new BridgeActionInfo
                 {
